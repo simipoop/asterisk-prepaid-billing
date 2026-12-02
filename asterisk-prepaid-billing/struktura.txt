@@ -1,0 +1,26 @@
+asterisk-prepaid-billing/
+├── .gitignore
+├── README.md
+├── deploy.sh
+├── sql/
+│   └── schema.sql
+├── asterisk/
+│   ├── pjsip.conf
+│   ├── res_odbc.conf
+│   ├── cdr.conf
+│   ├── cdr_adaptive_odbc.conf
+│   └── extensions.conf
+├── agi-bin/
+│   ├── prepaid_check.py
+│   └── prepaid_deduct.py
+├── web/
+│   ├── requirements.txt
+│   ├── app.py
+│   └── templates/
+│       └── index.html
+├── systemd/
+│   └── asterisk-billing-web.service
+├── scripts/
+│   └── capture_evidence.sh
+└── evidence/
+    └── README.md

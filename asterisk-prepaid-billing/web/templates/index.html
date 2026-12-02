@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Asterisk Prepaid Billing — VoIP I (STE0614, KUN0183)</title>
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+  <style>
+    body { background-color: #f4f6f9; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    .pulse-dot {
+      display: inline-block; width: 10px; height: 10px; border-radius: 50%;
+      background-color: #198754; margin-right: 6px; animation: pulse 2s infinite;
+    }
+    @keyframes pulse { 0% { opacity: 1; } 50% { opacity: 0.3; } 100% { opacity: 1; } }
+  </style>
+</head>
+<body>
+
+<nav class="navbar navbar-dark bg-dark shadow-sm mb-4">
+  <div class="container">
+    <span class="navbar-brand fw-semibold">Asterisk Prepaid Billing &amp; Tiered LPM Tarifikace</span>
+    <span class="badge text-bg-secondary">VoIP I · STE0614 &amp; KUN0183 · FEI VŠB-TUO</span>
+  </div>
+</nav>
+
+<div class="container pb-5">
+  {% with messages = get_flashed_messages(with_categories=true) %}
+    {% if messages %}
+      {% for category, message in messages %}
+        <div class="alert alert-{{ category }} alert-dismissible fade show" role="alert">
+          {{ message }}
+          <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+        </div>
+      {% endfor %}
+    {% endif %}
+  {% endwith %}
+
+  <ul class="nav nav-tabs mb-4" id="mainTabs" role="tablist">
+    <li class="nav-item" role="presentation">
+      <button class="nav-link active fw-semibold" id="live-tab" data-bs-toggle="tab" data-bs-target="#live-pane" type="button">
+        <span class="pulse-dot"></span>Živý billing &amp; CDR monitor
+      </button>
+    </li>
+    <li class="nav-item" role="presentation">
+      <button class="nav-link fw-semibold" id="docs-tab" data-bs-toggle="tab" data-bs-target="#docs-pane" type="button">
+        Dokumentace projektu
+      </button>
+    </li>
+  </ul>
+
+  <div class="tab-content">
+    <div class="tab-pane fade show active" id="live-pane" role="tabpanel">
+      <div class="row g-4 mb-4">
+        <div class="col-lg-7">
+          <div class="card shadow-sm h-100">
+            <div class="card-header bg-white fw-semibold d-flex justify-content-between align-items-center">
+              <span>Předplacené účty (PJSIP Endpoints)</span>
+              <span class="text-muted small" id="last-sync">Aktualizace: živě (3 s)</span>
+            </div>
+            <div class="card-body">
+              <div class="table-responsive">
+                <table class="table table-hover align-middle mb-3">
+                  <thead class="table-light">
+                    <tr>
+                      <th>Klapka</th>
+                      <th>Vlastník</th>
+                      <th class="text-end">Zůstatek</th>
+                      <th class="text-end">Rychlé akce</th>
+                    </tr>
+                  </thead>
+                  <tbody id="accounts-tbody">
+                    {% for acc in accounts %}
+                    <tr>
+                      <td class="mono fw-bold">{{ acc.accountcode }}</td>
+                      <td>{{ acc.owner_name }}</td>
+                      <td class="text-end mono fw-bold {{ 'text-danger' if acc.balance <= 0 else 'text-success' }}">
+                        {{ "%.4f"|format(acc.balance) }} {{ acc.currency }}
+                      </td>
+                      <td class="text-end">
+                        <form method="POST" action="{{ url_for('topup') }}" class="d-inline">
+                          <input type="hidden" name="accountcode" value="{{ acc.accountcode }}">
+                          <input type="hidden" name="amount" value="20">
+                          <button type="submit" class="btn btn-sm btn-outline-success">+20 CZK</button>
+                        </form>
+                        <form method="POST" action="{{ url_for('topup') }}" class="d-inline">
+                          <input type="hidden" name="accountcode" value="{{ acc.accountcode }}">
+                          <input type="hidden" name="action" value="reset_cutoff">
+                          <button type="submit" class="btn btn-sm btn-outline-warning">1.20 CZK (Test)</button>
+                        </form>
+                      </td>
+                    </tr>
+                    {% endfor %}
+                  </tbody>
+                </table>
+              </div>
+
+              <form method="POST" action="{{ url_for('topup') }}" class="row g-2 border-top pt-3">
+                <div class="col-sm-4">
+                  <select name="accountcode" class="form-select form-select-sm" required>
+                    {% for acc in accounts %}
+                      <option value="{{ acc.accountcode }}">Účet {{ acc.accountcode }} ({{ acc.owner_name }})</option>
+                    {% endfor %}
+                  </select>
+                </div>
+                <div class="col-sm-4">
+                  <input type="number" step="0.01" min="0.01" max="10000" name="amount" class="form-control form-control-sm" placeholder="Částka (CZK)" required>
+                </div>
+                <div class="col-sm-4">
+                  <button type="submit" class="btn btn-sm btn-primary w-100">Dobít kredit</button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </div>
+
+        <div class="col-lg-5">
+          <div class="card shadow-sm h-100">
+            <div class="card-header bg-white fw-semibold">Simulátor Longest Prefix Match (LPM)</div>
+            <div class="card-body">
+              <p class="small text-muted">
+                Ověřte výpočet limitu <span class="mono">L(MAX_MS)</span> předávaného aplikaci <span class="mono">Dial()</span>.
+              </p>
+              <div class="mb-2">
+                <label class="form-label small mb-1">Volající účet</label>
+                <select id="lpm-account" class="form-select form-select-sm">
+                  {% for acc in accounts %}
+                    <option value="{{ acc.accountcode }}" {% if acc.accountcode == '1002' %}selected{% endif %}>
+                      {{ acc.accountcode }} — {{ acc.owner_name }}
+                    </option>
+                  {% endfor %}
+                </select>
+              </div>
+              <div class="mb-3">
+                <label class="form-label small mb-1">Volané číslo</label>
+                <div class="input-group input-group-sm">
+                  <input type="text" id="lpm-number" class="form-control mono" value="+420777123456">
+                  <button class="btn btn-dark" type="button" onclick="testLpm()">Vyhodnotit</button>
+                </div>
+              </div>
+              <div id="lpm-result" class="bg-light border rounded p-2 small mono">
+                Zadejte číslo a klikněte na Vyhodnotit.
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card shadow-sm mb-4">
+        <div class="card-header bg-white fw-semibold">Tiered tarifní tabulka (sazby podle destinace)</div>
+        <div class="card-body p-0">
+          <div class="table-responsive">
+            <table class="table table-sm table-striped mb-0">
+              <thead class="table-light">
+                <tr>
+                  <th class="ps-3">Prefix</th>
+                  <th>Destinace</th>
+                  <th class="text-end">Sazba / min</th>
+                  <th class="text-end">Spojovací poplatek</th>
+                  <th class="text-center">Tarifikace (s)</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for t in tariffs %}
+                <tr>
+                  <td class="ps-3 mono fw-bold">{{ t.prefix }}</td>
+                  <td>{{ t.destination_name }}</td>
+                  <td class="text-end mono">{{ "%.4f"|format(t.rate_per_min) }} CZK</td>
+                  <td class="text-end mono">{{ "%.4f"|format(t.connection_fee) }} CZK</td>
+                  <td class="text-center mono">{{ t.initial_sec }}+{{ t.increment_sec }}</td>
+                </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div class="card shadow-sm">
+        <div class="card-header bg-white fw-semibold d-flex justify-content-between align-items-center">
+          <span>Živý výpis CDR záznamů (<span class="mono">cdr_adaptive_odbc</span>)</span>
+          <a href="{{ url_for('export_cdr_csv') }}" class="btn btn-sm btn-outline-secondary">Exportovat CDR (CSV)</a>
+        </div>
+        <div class="card-body p-0">
+          <div class="table-responsive">
+            <table class="table table-sm table-hover align-middle mb-0">
+              <thead class="table-light">
+                <tr>
+                  <th class="ps-3">Čas hovoru</th>
+                  <th>Zdroj</th>
+                  <th>Cíl</th>
+                  <th>Stav</th>
+                  <th class="text-end">Duration</th>
+                  <th class="text-end">Billsec</th>
+                  <th class="text-center">Prefix</th>
+                  <th class="text-end">Sazba/min</th>
+                  <th class="text-end">Cena</th>
+                  <th class="text-end pe-3">Zůstatek po</th>
+                </tr>
+              </thead>
+              <tbody id="cdr-tbody">
+                {% for c in cdrs %}
+                <tr>
+                  <td class="ps-3 mono small">{{ c.calldate }}</td>
+                  <td class="mono">{{ c.src }}</td>
+                  <td class="mono">{{ c.dst }}</td>
+                  <td>
+                    <span class="badge {{ 'text-bg-success' if c.disposition == 'ANSWERED' else 'text-bg-secondary' }}">
+                      {{ c.disposition }}
+                    </span>
+                  </td>
+                  <td class="text-end mono">{{ c.duration }} s</td>
+                  <td class="text-end mono fw-bold">{{ c.billsec }} s</td>
+                  <td class="text-center mono">{{ c.applied_prefix or '-' }}</td>
+                  <td class="text-end mono">{{ "%.4f"|format(c.rate_per_min) if c.rate_per_min is not none else '-' }}</td>
+                  <td class="text-end mono fw-bold text-primary">{{ "%.4f"|format(c.call_cost or 0) }}</td>
+                  <td class="text-end mono pe-3">{{ "%.4f"|format(c.balance_after) if c.balance_after is not none else '-' }}</td>
+                </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="tab-pane fade" id="docs-pane" role="tabpanel">
+      <div class="card shadow-sm">
+        <div class="card-body p-4">
+          <div class="alert alert-light border d-flex flex-wrap justify-content-between align-items-center mb-4">
+            <div>
+              <strong>Autoři projektu:</strong>
+              <span class="mono">STE0614</span> (<a href="mailto:darren.stecak.st@vsb.cz">darren.stecak.st@vsb.cz</a>),
+              <span class="mono">KUN0183</span> (<a href="mailto:jan.kunstar.st@vsb.cz">jan.kunstar.st@vsb.cz</a>)
+            </div>
+            <div class="text-muted small">VoIP I · Katedra telekomunikační techniky · FEI VŠB-TU Ostrava</div>
+          </div>
+
+          <h2 class="h4 mb-2">1. Název projektu</h2>
+          <p><strong>Real-time Prepaid Billing s Tiered LPM tarifikací v prostředí ústředny Asterisk</strong></p>
+
+          <h2 class="h4 mt-4 mb-2">2. Úvod</h2>
+          <p>Cílem projektu je návrh a implementace účtovacího (billing) subsystému v reálném čase nad open-source pobočkovou ústřednou Asterisk. Řešení demonstruje propojení signalizačního stacku <span class="mono">chan_pjsip</span> s relační databází MariaDB a externí aplikační logikou (AGI), která před sestavením hovoru ověří disponibilní zůstatek volajícího, určí minutovou sazbu podle prefixu cílového čísla, vynutí maximální délku hovoru a po jeho ukončení atomicky odečte vypočtenou částku na základě skutečné doby spojení (<span class="mono">billsec</span>).</p>
+
+          <h2 class="h4 mt-4 mb-2">3. Současný stav řešené problematiky</h2>
+          <p>V produkčním nasazení nad ústřednou Asterisk existují komplexní open-source billing platformy jako <strong>CGRateS</strong>, <strong>ASTPP</strong> nebo <strong>A2Billing</strong>. Tyto systémy však přinášejí značnou konfigurační režii. Pro menší a střední nasazení lze plnohodnotný prepaid billing postavit přímo nad nativními rozhraními Asterisku: <span class="mono">cdr_adaptive_odbc</span> pro strukturovaný zápis záznamů o hovorech do SQL databáze a rozhraním <span class="mono">AGI</span> v kombinaci s parametrem <span class="mono">L()</span> aplikace <span class="mono">Dial()</span> pro řízení délky hovoru v reálném čase.</p>
+
+          <h2 class="h4 mt-4 mb-2">4. Podrobný popis vybrané technologie a konfigurace</h2>
+          <ul>
+            <li><strong>Signalizační vrstva (<span class="mono">pjsip.conf</span>):</strong> Koncové body používají ověření <span class="mono">userpass</span> nad transportem UDP/5060. Klíčovým parametrem je <span class="mono">direct_media = no</span>, který zabraňuje přímému vyjednání RTP toku mezi klienty a udržuje ústřednu v signalizační i mediální cestě po celou dobu hovoru.</li>
+            <li><strong>Tarifikace metodou Longest Prefix Match (<span class="mono">tariff_rates</span>):</strong> Po normalizaci volaného čísla databáze vybere nejdelší shodný prefix (<span class="mono">WHERE dst LIKE CONCAT(prefix, '%') ORDER BY LENGTH(prefix) DESC LIMIT 1</span>). Specifický mobilní prefix <span class="mono">4207</span> (2,90 CZK/min) tak má přednost před obecným prefixem ČR <span class="mono">420</span> (1,50 CZK/min).</li>
+            <li><strong>Řízení délky hovoru a Hangup Handler (<span class="mono">extensions.conf</span>):</strong> Skript <span class="mono">prepaid_check.py</span> vypočítá maximální povolenou délku hovoru v milisekundách (<span class="mono">MAX_MS</span>) se zohledněním spojovacího poplatku a tarifikačního kroku. Aplikace <span class="mono">Dial(,,L(MAX_MS:10000:5000))</span> přehraje 10 sekund před vyčerpáním kreditu varovný tón a při dosažení limitu ústředna odešle zprávu SIP <span class="mono">BYE</span>.</li>
+            <li><strong>Atomické zúčtování (<span class="mono">prepaid_deduct.py</span>):</strong> Zavěšení hovoru vyvolá <span class="mono">hangup_handler_push</span> ještě před zápisem CDR do databáze. Skript účtuje výhradně hovory se stavem <span class="mono">ANSWERED</span> a <span class="mono">billsec &gt; 0</span>, uzamkne řádek účtu pomocí transakčního <span class="mono">SELECT ... FOR UPDATE</span> a naplní vlastní CDR sloupce (<span class="mono">applied_prefix</span>, <span class="mono">rate_per_min</span>, <span class="mono">call_cost</span>, <span class="mono">balance_after</span>).</li>
+          </ul>
+
+          <h2 class="h4 mt-4 mb-2">5. Vlastní názor na problematiku a vlastní přínos</h2>
+          <p>Hlavním architektonickým přínosem řešení je eliminace nepřesností plovoucí řádové čárky (<span class="mono">FLOAT</span>) použitím fixní desetinné aritmetiky (<span class="mono">DECIMAL(10,4)</span> v MariaDB a třídy <span class="mono">Decimal</span> v Pythonu), ošetření souběžných aktualizací zůstatku pomocí řádkových zámků InnoDB a vytvoření živého webového rozhraní ve Flasku s interaktivním LPM simulátorem a automatizovaným skriptem pro sběr síťových i databázových důkazů.</p>
+
+          <h2 class="h4 mt-4 mb-2">6. Závěr</h2>
+          <p>Implementovaný systém splňuje všechny požadavky na předplacené účtování s odstupňovanými sazbami podle destinace. Zachycený síťový provoz potvrdil, že ústředna Asterisk přesně dodržuje vypočtený časový limit a ukončuje spojení zprávou <span class="mono">BYE</span> v souladu se zaznamenanou hodnotou <span class="mono">billsec</span>.</p>
+
+          <h2 class="h4 mt-4 mb-2">7. Reference</h2>
+          <ul class="small">
+            <li>Sangoma Technologies — <em>Asterisk 20 Documentation: Call Detail Recording (CDR), ODBC &amp; AGI</em></li>
+            <li>IETF RFC 3261 — <em>SIP: Session Initiation Protocol</em></li>
+            <li>MariaDB Foundation — <em>MariaDB Server Documentation: DECIMAL Data Type &amp; InnoDB Locking</em></li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+<script>
+  async function refreshLiveData() {
+    try {
+      const resp = await fetch("/api/live-data");
+      if (!resp.ok) return;
+      const data = await resp.json();
+
+      document.getElementById("accounts-tbody").innerHTML = data.accounts.map(acc => {
+        const balClass = parseFloat(acc.balance) <= 0 ? "text-danger" : "text-success";
+        return `
+          <tr>
+            <td class="mono fw-bold">${acc.accountcode}</td>
+            <td>${acc.owner_name}</td>
+            <td class="text-end mono fw-bold ${balClass}">${acc.balance} ${acc.currency}</td>
+            <td class="text-end">
+              <form method="POST" action="/topup" class="d-inline">
+                <input type="hidden" name="accountcode" value="${acc.accountcode}">
+                <input type="hidden" name="amount" value="20">
+                <button type="submit" class="btn btn-sm btn-outline-success">+20 CZK</button>
+              </form>
+              <form method="POST" action="/topup" class="d-inline">
+                <input type="hidden" name="accountcode" value="${acc.accountcode}">
+                <input type="hidden" name="action" value="reset_cutoff">
+                <button type="submit" class="btn btn-sm btn-outline-warning">1.20 CZK (Test)</button>
+              </form>
+            </td>
+          </tr>`;
+      }).join("");
+
+      document.getElementById("cdr-tbody").innerHTML = data.cdrs.map(c => {
+        const badge = c.disposition === "ANSWERED" ? "text-bg-success" : "text-bg-secondary";
+        return `
+          <tr>
+            <td class="ps-3 mono small">${c.calldate}</td>
+            <td class="mono">${c.src}</td>
+            <td class="mono">${c.dst}</td>
+            <td><span class="badge ${badge}">${c.disposition}</span></td>
+            <td class="text-end mono">${c.duration} s</td>
+            <td class="text-end mono fw-bold">${c.billsec} s</td>
+            <td class="text-center mono">${c.applied_prefix}</td>
+            <td class="text-end mono">${c.rate_per_min}</td>
+            <td class="text-end mono fw-bold text-primary">${c.call_cost}</td>
+            <td class="text-end mono pe-3">${c.balance_after}</td>
+          </tr>`;
+      }).join("");
+
+      document.getElementById("last-sync").textContent = "Aktualizováno: " + new Date().toLocaleTimeString("cs-CZ");
+    } catch (e) {
+      console.error("Chyba při obnově dat:", e);
+    }
+  }
+
+  async function testLpm() {
+    const num = document.getElementById("lpm-number").value;
+    const acc = document.getElementById("lpm-account").value;
+    const box = document.getElementById("lpm-result");
+    const resp = await fetch(`/api/lpm-lookup?number=${encodeURIComponent(num)}&accountcode=${encodeURIComponent(acc)}`);
+    const data = await resp.json();
+    if (!resp.ok) {
+      box.innerHTML = `<span class="text-danger">${data.error}</span>`;
+      return;
+    }
+    box.innerHTML = `
+      <div><strong>Shodný prefix:</strong> ${data.prefix} (${data.destination_name})</div>
+      <div><strong>Sazba:</strong> ${data.rate_per_min} CZK/min + ${data.connection_fee} CZK spoj. (${data.billing_step} s)</div>
+      <div><strong>Kredit účtu ${data.accountcode}:</strong> ${data.account_balance} CZK</div>
+      <div class="text-success fw-bold mt-1">Povolený limit hovoru: ${data.max_allowed_seconds} s (${data.max_allowed_seconds * 1000} ms)</div>
+    `;
+  }
+
+  setInterval(refreshLiveData, 3000);
+</script>
+</body>
+</html>
